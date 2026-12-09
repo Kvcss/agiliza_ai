@@ -293,7 +293,7 @@ class PortalActivity : Activity() {
 
     private fun attachWebView(local: PortalFillService) {
         if (borrowed != null) return
-        val view = local.borrowWebView() ?: return
+        val view = local.borrowWebView(this) ?: return
         borrowed = view
         webHost.addView(
             view,

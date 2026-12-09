@@ -134,7 +134,7 @@ class QuoteWorkbookFillerTest {
     }
 
     @Test
-    fun stockTwoStaysBlankAndStockThreeFills() {
+    fun stockDoesNotBlockWorkbookFilling() {
         fun fill(stock: String): Pair<QuoteWorkbookFiller.FillResult, String> {
             val output = ByteArrayOutputStream()
             val result = QuoteWorkbookFiller.fill(
@@ -148,8 +148,8 @@ class QuoteWorkbookFillerTest {
         }
 
         val below = fill("2")
-        assertEquals(0, below.first.matched)
-        assertTrue("<v>" !in cell(below.second, "H3"))
+        assertEquals(1, below.first.matched)
+        assertTrue(cell(below.second, "H3").contains("<v>5.701</v>"))
 
         val threshold = fill("3")
         assertEquals(1, threshold.first.matched)
@@ -157,7 +157,7 @@ class QuoteWorkbookFillerTest {
     }
 
     @Test
-    fun unreadableStockIsRejectedConservatively() {
+    fun missingStockDoesNotBlockWorkbookFilling() {
         val output = ByteArrayOutputStream()
         val result = QuoteWorkbookFiller.fill(
             input = ByteArrayInputStream(workbook()),
@@ -168,8 +168,8 @@ class QuoteWorkbookFillerTest {
         )
         val sheet = unzip(output.toByteArray()).getValue("xl/worksheets/sheet1.xml")
 
-        assertEquals(0, result.matched)
-        assertTrue("<v>" !in cell(sheet, "H3"))
+        assertEquals(1, result.matched)
+        assertTrue(cell(sheet, "H3").contains("<v>5.701</v>"))
     }
 
     @Test

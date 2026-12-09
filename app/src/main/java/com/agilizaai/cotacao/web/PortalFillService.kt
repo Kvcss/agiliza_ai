@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.MutableContextWrapper
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Binder
@@ -80,6 +81,7 @@ class PortalFillService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
 
     private var webView: WebView? = null
+    private var webViewContext: MutableContextWrapper? = null
     private var allowedScheme = "https"
     private var allowedHost = ""
     private var allowedPort = 443
@@ -127,6 +129,7 @@ class PortalFillService : Service() {
             view.destroy()
         }
         webView = null
+        webViewContext = null
         super.onDestroy()
     }
 
@@ -153,14 +156,24 @@ class PortalFillService : Service() {
      * A tela pega o WebView emprestado para o usuário revisar e salvar. Ele continua
      * pertencendo ao serviço, então sair da tela não cancela o preenchimento.
      */
-    fun borrowWebView(): WebView? {
+    fun borrowWebView(hostContext: Context): WebView? {
         val view = webView ?: return null
         (view.parent as? ViewGroup)?.removeView(view)
+        // Menus de <select>, dropdowns e outros popups do WebView precisam de uma
+        // Activity/janela válida. O conteúdo continua pertencendo ao serviço, mas,
+        // enquanto está visível, usa o contexto da tela para mostrar esses controles.
+        webViewContext?.baseContext = hostContext
+        view.isFocusable = true
+        view.isFocusableInTouchMode = true
+        view.requestFocus(View.FOCUS_DOWN)
         return view
     }
 
     fun returnWebView() {
         detachWebView()
+        // Não guarda referência à Activity depois que a tela sai. O serviço volta ao
+        // contexto da aplicação e mantém a página viva para o preenchimento.
+        webViewContext?.baseContext = applicationContext
     }
 
     /** Abre o portal para o usuário enxergar a página e fazer o login manualmente. */
@@ -270,8 +283,11 @@ class PortalFillService : Service() {
 
     private fun ensureWebView(): WebView {
         webView?.let { return it }
-        // Contexto de aplicação: o WebView sobrevive à Activity que o exibe.
-        val view = WebView(applicationContext)
+        // O wrapper permite usar a Activity para controles interativos enquanto a
+        // página está visível e voltar à aplicação quando o serviço fica sozinho.
+        val contextWrapper = MutableContextWrapper(applicationContext)
+        val view = WebView(contextWrapper)
+        webViewContext = contextWrapper
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
         view.settings.apply {
@@ -477,9 +493,7 @@ class PortalFillService : Service() {
         val report = indexReport
         val signals = report?.let {
             mapOf(
-                "EAN" to it.signalCount(PortalMatcher.Signal.BARCODE),
-                "Cód. Emb." to it.signalCount(PortalMatcher.Signal.PACKAGING_CODE),
-                "EAN parcial" to it.signalCount(PortalMatcher.Signal.BARCODE_PREFIX),
+                "Código Embalagem" to it.signalCount(PortalMatcher.Signal.BARCODE),
                 "Código" to it.signalCount(PortalMatcher.Signal.CODE),
                 "Nome" to it.signalCount(PortalMatcher.Signal.NAME)
             )

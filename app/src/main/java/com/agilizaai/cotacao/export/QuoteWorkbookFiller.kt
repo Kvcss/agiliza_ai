@@ -60,8 +60,6 @@ object QuoteWorkbookFiller {
             ?.cell(selected.target.priceColumn)
             ?: error("A célula do cabeçalho 'nome' não está disponível")
         headerCell.writeText(OUTPUT_HEADER)
-        val eligibleItems = items.filter(QuoteItem::hasMinimumStock)
-
         var matched = 0
         var unmatched = 0
         var rowsRead = 0
@@ -75,7 +73,7 @@ object QuoteWorkbookFiller {
             rowsRead++
             val match = ProductNameMatcher.find(
                 productName = productName,
-                items = eligibleItems,
+                items = items,
                 variantPolicy = ProductNameMatcher.VariantPolicy.PREFER_SINGLE_CJ
             )
             val price = match?.item?.priceForDays(conditionDays)?.toBigDecimalOrNull()

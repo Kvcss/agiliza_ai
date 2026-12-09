@@ -217,10 +217,7 @@ class QuoteRepository(context: Context) {
         )
     }
 
-    /**
-     * Estoque ausente/ilegível é descartado, assim como um valor abaixo de três.
-     * Produtos vendidos como conjunto (`Und: CJ`) também nunca entram na base.
-     */
+    /** Produtos vendidos como conjunto (`Und: CJ`) nunca entram na base. */
     private fun eligible(items: List<QuoteItem>): List<QuoteItem> = items.filter(QuoteItem::isEligibleForBase)
 
     private fun JSONObject?.toDayPrices(): Map<Int, String> {

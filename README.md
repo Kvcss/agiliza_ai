@@ -10,17 +10,17 @@ Aplicativo Android nativo para capturar as quatro tabelas reais do ION Vendas, g
 - Seleção automática dos planos **7, 14, 21 e 28 dias**, sem estimar juros.
 - **Dois modos de coleta**: sequencial (7 → 14 → 21 → 28, substituindo a base) ou **uma categoria só**, para atualizar apenas um prazo sem esperar os outros. Uma coleta de prazo único entra na base existente e preserva os preços dos demais prazos.
 - **Retomada de coleta interrompida**: o prazo atual, os produtos já percorridos e o total por prazo são gravados junto com o rascunho. Se o aplicativo fechar no meio de uma tabela, a tela inicial oferece **Retomar**, que volta ao topo da lista, pula o que já foi lido e continua do mesmo ponto. Quando não existe arquivo de sessão, o ponto de retomada é deduzido dos preços já salvos — um prazo com menos produtos precificados que o prazo mais completo é um prazo que parou no meio.
-- Abertura de cada produto somente para leitura dos campos reais do ION: produto, código, EAN da lista, embalagem, unidade, estoque, `Cx Unit/Tot` e `Pço Tabela`.
-- Retorno do detalhe exclusivamente com o botão **Voltar** do Android. A captura não toca em **Salvar**, no botão verde, em preço mínimo/tabela/máximo, quantidade, valor ou menus.
+- Abertura de cada produto para leitura dos campos reais do ION e acesso exclusivo a **Mais opções > Dados adicionais**, onde é lido o **Código Embalagem** completo. O **Código Embalagem Master** é ignorado.
+- Retorno de **Dados adicionais** e do detalhe exclusivamente com o botão **Voltar** do Android. A captura não toca em **Salvar**, no botão verde, em preço mínimo/tabela/máximo, quantidade, valor ou qualquer outra opção do menu.
 - Rolagem automática até o final de cada um dos quatro prazos, deduplicação e proteção contra captura interrompida/parcial.
 - Ao terminar um prazo, o app volta à aba **Cabeçalho**, troca o plano de pagamento e **confirma a troca** antes de ler a próxima tabela. Uma tabela nunca é lida sem que o prazo dela esteja confirmado.
 - A lista volta ao topo a cada troca de prazo, para que 14, 21 e 28 dias não comecem no fim da rolagem anterior.
-- Produtos com **`Und: CJ`** (conjunto) não entram na base. Eles são reconhecidos já na lista, sem abrir o detalhe.
-- O EAN completo é lido no detalhe do produto quando a lista o mostra cortado (`006192058019…`).
+- Somente produtos com **`Und: CX`** entram na base. As demais unidades são reconhecidas já na lista e ignoradas sem abrir o detalhe.
+- O código usado no portal é o **Código Embalagem** completo lido em Dados adicionais, nunca o código Master nem um código cortado da lista.
 - Sobreposição com prazo atual, quantidade lida, total de produtos e comandos de pausar/fechar. Ela só existe durante uma sessão de captura e é removida ao concluir, cancelar ou fechar o Agiliza.
 - Exportação `.xlsx` com as abas `Cotação`, `Pendências` e `Metadados`.
 - Colunas identificadas com os preços unitários efetivamente lidos em 7, 14, 21 e 28 dias, unidade de venda, unidades por caixa e estoque.
-- Somente produtos com estoque numérico maior ou igual a 3 entram na base; estoque menor, ausente ou ilegível é descartado.
+- O estoque é salvo para conferência, mas não exclui produtos: entram os itens `Und: CX` que abrem normalmente no ION.
 - O preço gravado na base é exclusivamente o **Preço unitário** mostrado na lista do ION. O valor total da caixa exibido no detalhe não é salvo nem enviado ao portal.
 - Modalidade **Preencher modelo Excel**: preserva o arquivo original, renomeia exclusivamente o cabeçalho `nome` para `Vila`, cruza nomes de forma conservadora e grava o preço unitário da lista, sem multiplicar pela embalagem. Produtos não encontrados ou ambíguos ficam sem preenchimento.
 - O modelo escolhido é validado antes da geração. A tela confirma nome, tamanho, aba e célula do cabeçalho `nome`; uma cópia errada ou já preenchida é recusada sem tocar nas demais colunas.
@@ -35,7 +35,7 @@ Aplicativo Android nativo para capturar as quatro tabelas reais do ION Vendas, g
 - As colunas do portal (`Código`, `Código Barra`, `Descrição`, `Custo`) são descobertas pelos títulos da própria tabela, sem depender de seletores CSS fixos. O cabeçalho não é assumido como a primeira linha: a cotação abre com uma faixa de grupo (`LOJA BAZAR GERAL`) acima dos títulos, então as primeiras linhas são avaliadas e vence a que revela mais colunas conhecidas.
 - Uma cotação dividida em vários grupos/tabelas é preenchida por inteiro: as linhas recebem um índice global e guardam a própria coluna de custo, e uma tabela de layout que envolva a tabela real é descartada para nenhum produto ser contado duas vezes.
 - Havendo mais de uma coluna numérica, `Custo` ganha de `Preço`/`Valor`, desde que tenha campo editável. A conferência do valor gravado entende o formato brasileiro (`1.234,56`).
-- Correspondência em camadas: EAN completo → EAN truncado confirmado pelo nome → **código do produto confirmado pelo nome** → nome. Um código igual com nome de outro produto é recusado como coincidência de numeração entre sistemas. Empate ou preço divergente deixa o campo em branco.
+- Correspondência: quando o site traz o código, exige **Código Embalagem completo e idêntico**. Nenhum dígito é removido e prefixos não são aceitos. Código do produto e nome só são usados se a linha do site vier sem Código Embalagem.
 - O aplicativo **nunca aciona o botão Salvar** do portal; a revisão e o envio continuam sendo do usuário.
 
 ## Desempenho com bases grandes
@@ -53,7 +53,7 @@ Uma coleta real chega a ~3.000 produtos por tabela. Três mudanças evitam o tra
 3. Em cada modalidade, escolha qual base capturada será usada: **7, 14, 21 ou 28 dias**. O fornecedor do modelo Excel é fixo como **Vila Nova**.
 4. Em **Nova coleta no ION**, escolha como capturar: **sequencial** (os quatro prazos) ou **somente uma categoria** e qual prazo. Depois toque no botão de iniciar.
 5. No ION, siga: **Clientes > qualquer cliente > carrinho > Novo Pedido** e permaneça na aba **Cabeçalho**.
-6. Na sobreposição do Agiliza, toque no botão de captura (o rótulo mostra o plano escolhido) e aguarde. Na primeira vez, autorize **Modificar configurações do sistema** para o app travar a tela na horizontal; volte ao ION e inicie novamente. A captura considera somente itens com **Und: CX**, ignora produtos indisponíveis e restaura sua configuração de rotação ao terminar. Não interaja com o ION durante a execução.
+6. Na sobreposição do Agiliza, toque no botão de captura (o rótulo mostra o plano escolhido) e aguarde com o aparelho na vertical. A captura considera somente itens com **Und: CX**, entra no produto, abre **Mais opções > Dados adicionais** e salva o **Código Embalagem** completo — nunca o Código Embalagem Master. Produtos indisponíveis continuam sendo ignorados. As telas de detalhe têm espera ampliada para conexões lentas. Não interaja com o ION durante a execução.
    - Se a coleta anterior tiver sido interrompida, a tela inicial mostra o painel **Coleta interrompida** com o prazo e a quantidade já lida. Toque em **Retomar** para continuar daquele ponto em vez de recomeçar.
 7. Volte ao Agiliza, revise as linhas e exporte o Excel.
 8. Para a nova modalidade, toque em **Selecionar Excel da cotação** e depois em **Gerar Excel preenchido**.

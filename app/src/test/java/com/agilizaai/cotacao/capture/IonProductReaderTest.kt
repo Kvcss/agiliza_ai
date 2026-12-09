@@ -358,6 +358,52 @@ class IonProductReaderTest {
         assertFalse(IonProductReader.isUnavailableProductAlert(unrelated))
     }
 
+    @Test
+    fun doesNotTreatBackgroundListAsReadyWhileUnavailableAlertIsVisible() {
+        val productList = listOf(
+            node("12.345", "textViewCodigoProduto", 100),
+            node("PRODUTO TESTE", "textViewDescricao", 110),
+            node("7890000000000", "textViewCodigoBarras", 130),
+            node("CX", "textViewUnidade", 130),
+            node("12", "textViewEmbalagem", 150),
+            node("10,00", "textViewPrecoTabela", 170)
+        )
+        val alertOverTheList = productList + listOf(
+            node("Algo deu errado ao carregar o produto", "message", 200),
+            node("Existe uma ou mais restrições de venda impedindo a venda desse produto", "detail", 230),
+            node("OK", "button1", 280)
+        )
+
+        assertTrue(IonProductReader.isProductList(alertOverTheList))
+        assertFalse(IonProductReader.isUnobstructedProductList(alertOverTheList))
+        assertTrue(IonProductReader.isUnobstructedProductList(productList))
+    }
+
+    @Test
+    fun readsPackagingCodeFromAdditionalDataAndIgnoresMasterCode() {
+        val nodes = listOf(
+            node("Dados adicionais", "toolbarTitle", 40),
+            node("Código Embalagem", "labelPackaging", 300),
+            node("7506339394535", "valuePackaging", 330),
+            node("Código Embalagem Master", "labelMaster", 380),
+            node("17506339394532", "valueMaster", 410)
+        )
+
+        assertTrue(IonProductReader.isAdditionalData(nodes))
+        assertEquals("7506339394535", IonProductReader.readAdditionalPackagingCode(nodes))
+    }
+
+    @Test
+    fun readsPackagingCodeWhenLabelAndValueShareOneAccessibilityNode() {
+        val nodes = listOf(
+            node("Dados adicionais", "toolbarTitle", 40),
+            node("Código Embalagem 7506339394535", "packaging", 300),
+            node("Código Embalagem Master 17506339394532", "master", 360)
+        )
+
+        assertEquals("7506339394535", IonProductReader.readAdditionalPackagingCode(nodes))
+    }
+
     private fun node(text: String, id: String, y: Int) = NodeSnapshot(
         text = text,
         viewId = "br.com.ionsistemas.ionvendas:id/$id",

@@ -79,8 +79,11 @@ data class QuoteItem(
      */
     fun isExcludedSalesUnit(): Boolean = isConjuntoUnit(salesUnit) || isConjuntoUnit(packaging)
 
-    /** Uma variante só é gravada quando tem estoque suficiente e não é conjunto. */
-    fun isEligibleForBase(): Boolean = hasMinimumStock() && !isExcludedSalesUnit()
+    /**
+     * O estoque é informativo. A disponibilidade real é confirmada ao abrir o produto
+     * no ION; portanto, estoque baixo, ausente ou ilegível não elimina uma linha válida.
+     */
+    fun isEligibleForBase(): Boolean = !isExcludedSalesUnit()
 
     /** Mantém apenas o suficiente para auditoria sem inflar o JSON com 3.000 produtos. */
     fun withTrimmedRawCells(limit: Int = MAX_RAW_CELLS): QuoteItem =

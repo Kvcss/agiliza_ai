@@ -292,8 +292,71 @@ object IonProductReader {
     fun isProductList(nodes: List<NodeSnapshot>): Boolean =
         nodes.none { it.hasId(ID_DETAIL_PRICE) } && readList(nodes).isNotEmpty()
 
+    /**
+     * A janela de alerta do ION mantém a lista que está atrás dela exposta na árvore
+     * de acessibilidade. Por isso, encontrar linhas não basta para concluir que já é
+     * seguro clicar no próximo produto: o modal também precisa ter desaparecido.
+     */
+    fun isUnobstructedProductList(nodes: List<NodeSnapshot>): Boolean =
+        !isUnavailableProductAlert(nodes) && isProductList(nodes)
+
     fun isProductDetail(nodes: List<NodeSnapshot>): Boolean =
         nodes.any { it.hasId(ID_DETAIL_PRICE) } || nodes.any { it.hasId(ID_DETAIL_CASE) }
+
+    /** A tela aberta por Mais opções > Dados adicionais. */
+    fun isAdditionalData(nodes: List<NodeSnapshot>): Boolean =
+        nodes.any { normalizeName(it.text) == "DADOS ADICIONAIS" } &&
+            nodes.any { normalizeName(it.text).startsWith("CODIGO EMBALAGEM") }
+
+    /** O item do menu, antes de a tela de dados adicionais ser aberta. */
+    fun hasAdditionalDataMenuItem(nodes: List<NodeSnapshot>): Boolean =
+        !isAdditionalData(nodes) && nodes.any { normalizeName(it.text) == "DADOS ADICIONAIS" }
+
+    /**
+     * Lê somente Código Embalagem. Código Embalagem Master é deliberadamente ignorado.
+     * Aceita tanto label/valor em nós separados quanto os dois no mesmo nó.
+     */
+    fun readAdditionalPackagingCode(nodes: List<NodeSnapshot>): String {
+        nodes.asSequence()
+            .map { normalizeName(it.text) }
+            .mapNotNull { ADDITIONAL_PACKAGING_CODE.find(it)?.groupValues?.getOrNull(1) }
+            .firstOrNull()
+            ?.let { return it }
+
+        val label = nodes.firstOrNull { normalizeName(it.text) == "CODIGO EMBALAGEM" }
+            ?: return ""
+        val nextLabelTop = nodes.asSequence()
+            .filter { it.top > label.top }
+            .filter { normalizeName(it.text).startsWith("CODIGO EMBALAGEM MASTER") }
+            .minOfOrNull { it.top }
+            ?: Int.MAX_VALUE
+        return nodes.asSequence()
+            .filter { it !== label }
+            .filter { it.top >= label.bottom - 8 && it.top < nextLabelTop }
+            .sortedWith(compareBy<NodeSnapshot> { it.top }.thenBy { it.left })
+            .map { it.text.filter(Char::isDigit) }
+            .firstOrNull { it.length in PACKAGING_CODE_LENGTHS }
+            .orEmpty()
+    }
+
+    /** Substitui qualquer EAN/master da lista pelo Código Embalagem oficial. */
+    fun withPackagingCode(item: QuoteItem, packagingCode: String): QuoteItem {
+        val digits = packagingCode.filter(Char::isDigit)
+        require(digits.length in PACKAGING_CODE_LENGTHS) { "Código Embalagem inválido" }
+        val identity = variantIdentity(
+            productCode = item.productCode,
+            barcode = digits,
+            barcodeTruncated = false,
+            description = item.description,
+            packaging = item.packaging,
+            unitsPerCase = item.unitsPerCase
+        )
+        return item.copy(
+            id = sha256(identity.stableKey),
+            barcode = digits,
+            rawCells = (item.rawCells + "Código Embalagem: $digits").distinct()
+        )
+    }
 
     /** Alerta do ION para produtos bloqueados ou indisponíveis para venda. */
     fun isUnavailableProductAlert(nodes: List<NodeSnapshot>): Boolean {
@@ -452,6 +515,8 @@ object IonProductReader {
 
     private const val MIN_DESCRIPTION_PREFIX = 12
     private val EAN_LENGTHS = 8..14
+    private val PACKAGING_CODE_LENGTHS = 6..14
+    private val ADDITIONAL_PACKAGING_CODE = Regex("^CODIGO EMBALAGEM ([0-9]{6,14})$")
     private val BARCODE_LABEL = Regex(
         "(?:COD(?:IGO)?\\.?\\s*(?:DE\\s*)?BARRAS?|C[OÓ]D\\.?\\s*E(?:MB)?\\.?|EAN)\\s*:?\\s*([0-9][0-9\\s.\\-]*)",
         RegexOption.IGNORE_CASE

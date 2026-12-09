@@ -22,10 +22,9 @@ object XlsxExporter {
         }
         val resolvedSupplierName = supplierName.ifBlank { "Vila Nova" }
         val exportedDays = conditionDays?.let(::listOf) ?: REQUIRED_DAYS
-        val stockEligibleItems = items.filter(QuoteItem::hasMinimumStock)
         val exportedItems = conditionDays?.let { days ->
-            stockEligibleItems.filter { item -> item.priceForDays(days).toBigDecimalOrNull() != null }
-        } ?: stockEligibleItems
+            items.filter { item -> item.priceForDays(days).toBigDecimalOrNull() != null }
+        } ?: items
         ZipOutputStream(output.buffered()).use { zip ->
             zip.add("[Content_Types].xml", contentTypes())
             zip.add("_rels/.rels", rootRelationships())
@@ -169,7 +168,7 @@ object XlsxExporter {
             "Condições" to conditionSummary,
             "Fornecedor" to supplierName,
             "Origem" to source,
-            "Regra de estoque" to "Somente estoque numérico maior ou igual a 3; ausente/ilegível é excluído.",
+            "Regra de estoque" to "Estoque é informativo e não exclui produtos disponíveis no ION.",
             "Regra do preço" to "Preço unitário é o campo Preço lido diretamente na linha da tabela do ION; sem multiplicação pela embalagem.",
             "Regra dos prazos" to "Preços lidos diretamente no ION; sem cálculo de juros.",
             "Observação" to "Revise os valores antes de enviar a cotação."

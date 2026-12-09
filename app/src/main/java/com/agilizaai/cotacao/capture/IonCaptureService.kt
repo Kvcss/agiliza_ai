@@ -1,21 +1,20 @@
 package com.agilizaai.cotacao.capture
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.view.Gravity
-import android.view.Surface
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -34,8 +33,8 @@ import com.agilizaai.cotacao.data.QuoteRepository
  * Automates only the read-only quotation route inside ION Vendas.
  *
  * Allowed actions: choose 7/14/21/28 days, open the TABELA tab, open a product for reading,
- * return with Android Back, and scroll the product list. It never clicks Save, the green check,
- * price shortcut buttons, quantity/value fields, or any overflow menu.
+ * open Dados adicionais from the overflow menu, return with Android Back, and scroll the list.
+ * It never clicks Save, the green check, price shortcuts, quantity/value fields, or other menus.
  */
 class IonCaptureService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
@@ -70,6 +69,7 @@ class IonCaptureService : AccessibilityService() {
     private var pendingScrollFingerprint: String? = null
     private var scrollLoadChecks = 0
     private var currentProduct: IonProductReader.ListProduct? = null
+    private var pendingDetailItem: QuoteItem? = null
     private var outsideTargetChecks = 0
     private val visitedInCondition = linkedSetOf<String>()
 
@@ -101,8 +101,6 @@ class IonCaptureService : AccessibilityService() {
     private var skippedConjunto = 0
     private var pendingDraftWrites = 0
     private var lastDraftWriteAt = 0L
-    private var previousAutoRotation: Int? = null
-    private var previousUserRotation: Int? = null
 
     private val advanceRunnable = Runnable(::advance)
     private val visibilityRunnable = object : Runnable {
@@ -343,8 +341,6 @@ class IonCaptureService : AccessibilityService() {
             return
         }
 
-        if (!forceLandscape()) return
-
         val resumeSession = pendingResumeSession()
         // A retomada não pode chamar beginNewCapture: isso promoveria o rascunho e
         // apagaria justamente os produtos que ela precisa continuar preenchendo.
@@ -378,6 +374,7 @@ class IonCaptureService : AccessibilityService() {
         pendingScrollFingerprint = null
         scrollLoadChecks = 0
         currentProduct = null
+        pendingDetailItem = null
         visitedInCondition.clear()
         visitedInCondition += session.visitedKeys
         conditionCounts.clear()
@@ -484,6 +481,10 @@ class IonCaptureService : AccessibilityService() {
                 Phase.SCAN_LIST -> scanProductList(root, nodes)
                 Phase.WAIT_DETAIL -> waitForDetail(root, nodes)
                 Phase.READ_DETAIL -> readProductDetail(nodes)
+                Phase.OPEN_PRODUCT_MENU -> openProductMenu(root, nodes)
+                Phase.OPEN_ADDITIONAL_DATA -> openAdditionalData(root, nodes)
+                Phase.READ_ADDITIONAL_DATA -> readAdditionalData(root, nodes)
+                Phase.WAIT_DETAIL_RETURN -> waitForDetailReturn(nodes)
                 Phase.WAIT_LIST_RETURN -> waitForList(nodes)
                 Phase.RETURN_HEADER -> returnToHeader(root, nodes)
                 Phase.IDLE -> Unit
@@ -638,6 +639,12 @@ class IonCaptureService : AccessibilityService() {
             moveTo(Phase.WAIT_DETAIL)
             return
         }
+        // Um AlertDialog não remove da árvore as linhas que ficaram atrás dele.
+        // Nunca clique/role essa lista enquanto o aviso ainda estiver bloqueando a tela.
+        if (IonProductReader.isUnavailableProductAlert(nodes)) {
+            retryOrAbort("Aguardando fechar o aviso de produto indisponível")
+            return
+        }
         if (!IonProductReader.isProductList(nodes)) {
             if (pendingScrollFingerprint != null && isOrderTabScreen(nodes)) {
                 if (scrollLoadChecks < MAX_SCROLL_LOAD_CHECKS) {
@@ -696,6 +703,7 @@ class IonCaptureService : AccessibilityService() {
             scrollLoadChecks = 0
             unchangedPages = 0
             currentProduct = next
+            pendingDetailItem = null
             if (clickProductRow(root, next)) {
                 updateOverlay("Lendo ${currentDays()} dias", "${visitedInCondition.size} lidos · ${next.description.take(28)}")
                 moveTo(Phase.WAIT_DETAIL, PRODUCT_OPEN_MS)
@@ -804,7 +812,6 @@ class IonCaptureService : AccessibilityService() {
         }
         visitedInCondition += visitToken(product)
         conditionCounts[currentDays()] = visitedInCondition.size
-        currentProduct = null
         skippedConjunto++
         updateOverlay("Produto indisponível ignorado", progressText())
         moveTo(Phase.WAIT_LIST_RETURN, PRODUCT_RETURN_MS)
@@ -825,6 +832,92 @@ class IonCaptureService : AccessibilityService() {
         if (item == null) {
             retryOrAbort("Preço/detalhes de ${listProduct.productCode} não apareceram")
             return
+        }
+
+        pendingDetailItem = item
+        updateOverlay("Abrindo Dados adicionais", "Buscando Código Embalagem · ${listProduct.description.take(26)}")
+        moveTo(Phase.OPEN_PRODUCT_MENU, DETAIL_SETTLE_MS)
+    }
+
+    private fun openProductMenu(root: AccessibilityNodeInfo, nodes: List<NodeSnapshot>) {
+        when {
+            IonProductReader.isAdditionalData(nodes) -> moveTo(Phase.READ_ADDITIONAL_DATA, ADDITIONAL_DATA_SETTLE_MS)
+            IonProductReader.hasAdditionalDataMenuItem(nodes) -> moveTo(Phase.OPEN_ADDITIONAL_DATA)
+            IonProductReader.isProductDetail(nodes) && clickOverflowMenu(root) -> {
+                updateOverlay("Menu do produto aberto", "Selecionando Dados adicionais")
+                moveTo(Phase.OPEN_ADDITIONAL_DATA, MENU_SETTLE_MS)
+            }
+            else -> retryOrAbort("Aguardando o menu de três pontos do produto")
+        }
+    }
+
+    private fun openAdditionalData(root: AccessibilityNodeInfo, nodes: List<NodeSnapshot>) {
+        when {
+            IonProductReader.isAdditionalData(nodes) -> moveTo(Phase.READ_ADDITIONAL_DATA, ADDITIONAL_DATA_SETTLE_MS)
+            IonProductReader.hasAdditionalDataMenuItem(nodes) && clickTextExact(root, "Dados adicionais") -> {
+                updateOverlay("Carregando Dados adicionais", "A internet pode demorar; a captura continuará aguardando")
+                moveTo(Phase.READ_ADDITIONAL_DATA, ADDITIONAL_DATA_OPEN_MS)
+            }
+            IonProductReader.isProductDetail(nodes) && clickOverflowMenu(root) -> {
+                phaseAttempts++
+                updateOverlay("Reabrindo menu do produto", "Aguardando Dados adicionais")
+                scheduleAdvance(MENU_SETTLE_MS)
+            }
+            IonProductReader.isProductDetail(nodes) -> retryOrAbort("Aguardando a opção Dados adicionais")
+            else -> retryOrAbort("O menu do produto ainda está carregando")
+        }
+    }
+
+    private fun readAdditionalData(root: AccessibilityNodeInfo, nodes: List<NodeSnapshot>) {
+        if (IonProductReader.hasAdditionalDataMenuItem(nodes) && clickTextExact(root, "Dados adicionais")) {
+            phaseAttempts++
+            scheduleAdvance(ADDITIONAL_DATA_OPEN_MS)
+            return
+        }
+        if (!IonProductReader.isAdditionalData(nodes)) {
+            retryOrAbort("Aguardando carregar os Dados adicionais")
+            return
+        }
+        val code = IonProductReader.readAdditionalPackagingCode(nodes)
+        if (code.isBlank()) {
+            retryOrAbort("Aguardando o Código Embalagem (não o Master)")
+            return
+        }
+        val item = pendingDetailItem
+        if (item == null) {
+            abortCapture("Detalhes do produto foram perdidos", AppPreferences.CAPTURE_ABORTED)
+            return
+        }
+        val completed = runCatching { IonProductReader.withPackagingCode(item, code) }.getOrNull()
+        if (completed == null || !saveCapturedItem(completed)) return
+
+        updateOverlay("Código Embalagem $code", "Voltando ao detalhe do produto")
+        if (performGlobalAction(GLOBAL_ACTION_BACK)) {
+            moveTo(Phase.WAIT_DETAIL_RETURN, PRODUCT_RETURN_MS)
+        } else {
+            abortCapture("Não consegui voltar dos Dados adicionais", AppPreferences.CAPTURE_ABORTED)
+        }
+    }
+
+    private fun waitForDetailReturn(nodes: List<NodeSnapshot>) {
+        if (!IonProductReader.isProductDetail(nodes)) {
+            retryOrAbort("Aguardando voltar ao detalhe do produto")
+            return
+        }
+        if (performGlobalAction(GLOBAL_ACTION_BACK)) {
+            updateOverlay("Produto capturado", "Voltando à lista")
+            moveTo(Phase.WAIT_LIST_RETURN, PRODUCT_RETURN_MS)
+        } else {
+            abortCapture("Não consegui voltar à lista sem confirmar o produto", AppPreferences.CAPTURE_ABORTED)
+        }
+    }
+
+    /** Grava somente depois de obter o Código Embalagem da tela adicional. */
+    private fun saveCapturedItem(item: QuoteItem): Boolean {
+        val listProduct = currentProduct
+        if (listProduct == null) {
+            abortCapture("Produto atual perdido; captura interrompida", AppPreferences.CAPTURE_ABORTED)
+            return false
         }
 
         val identity = IonProductReader.variantIdentity(listProduct, item)
@@ -854,10 +947,9 @@ class IonCaptureService : AccessibilityService() {
         }
         if (!persistCurrentDraft()) {
             abortCapture("Não consegui salvar o rascunho no aparelho", AppPreferences.CAPTURE_ABORTED)
-            return
+            return false
         }
         visitedInCondition += visitToken(listProduct)
-        currentProduct = null
         conditionCounts[currentDays()] = visitedInCondition.size
         val stockStatus = when {
             eligibleProduct -> "produto gravado · estoque ${item.stock}"
@@ -866,23 +958,25 @@ class IonCaptureService : AccessibilityService() {
                 skippedConjunto++
                 "ignorado · conjunto (Und: CJ) não entra na base"
             }
-            else -> "ignorado · estoque abaixo de 3 ou ilegível"
+            else -> "ignorado · unidade não elegível"
         }
         updateOverlay("${currentDays()} dias · $stockStatus", progressText())
-
-        // The only exit from product detail is Android Back. Never click the green confirmation.
-        if (performGlobalAction(GLOBAL_ACTION_BACK)) {
-            moveTo(Phase.WAIT_LIST_RETURN, PRODUCT_RETURN_MS)
-        } else {
-            abortCapture("Não consegui voltar sem confirmar o produto", AppPreferences.CAPTURE_ABORTED)
-        }
+        return true
     }
 
     private fun waitForList(nodes: List<NodeSnapshot>) {
-        if (IonProductReader.isProductList(nodes)) {
-            moveTo(Phase.SCAN_LIST, 150L)
-        } else {
-            retryOrAbort("Aguardando retorno seguro à lista")
+        when {
+            // O clique em OK é assíncrono. Enquanto o modal ainda existir, a lista
+            // de fundo também aparece no snapshot; aceitá-la aqui faria o próximo
+            // clique atravessar o aviso e marcaria produtos seguintes como visitados.
+            IonProductReader.isUnavailableProductAlert(nodes) ->
+                retryOrAbort("Aguardando o aviso de produto indisponível fechar")
+            IonProductReader.isUnobstructedProductList(nodes) -> {
+                currentProduct = null
+                pendingDetailItem = null
+                moveTo(Phase.SCAN_LIST, 150L)
+            }
+            else -> retryOrAbort("Aguardando retorno seguro à lista")
         }
     }
 
@@ -899,6 +993,7 @@ class IonCaptureService : AccessibilityService() {
         visitedInCondition.clear()
         refreshAlreadyPriced()
         currentProduct = null
+        pendingDetailItem = null
         pageCount = 0
         unchangedPages = 0
         lastFingerprint = ""
@@ -957,7 +1052,6 @@ class IonCaptureService : AccessibilityService() {
         scanning = false
         paused = false
         setCaptureScreenOn(false)
-        restoreRotation()
         handler.removeCallbacks(advanceRunnable)
         preferences.captureArmed = false
         val items = capturedItems.values.toList()
@@ -1007,7 +1101,6 @@ class IonCaptureService : AccessibilityService() {
         scanning = false
         paused = false
         setCaptureScreenOn(false)
-        restoreRotation()
         phase = Phase.IDLE
         preferences.captureArmed = false
         if (preferences.captureStatus == AppPreferences.CAPTURE_IN_PROGRESS) {
@@ -1030,7 +1123,6 @@ class IonCaptureService : AccessibilityService() {
         scanning = false
         paused = false
         setCaptureScreenOn(false)
-        restoreRotation()
         preferences.captureArmed = false
         preferences.captureStatus = status
         val protectedCount = repository.load().size
@@ -1049,12 +1141,23 @@ class IonCaptureService : AccessibilityService() {
 
     private fun retryOrAbort(message: String) {
         phaseAttempts++
-        if (phaseAttempts >= MAX_PHASE_ATTEMPTS) {
+        val limit = retryLimitForPhase()
+        if (phaseAttempts >= limit) {
             abortCapture(message, AppPreferences.CAPTURE_ABORTED)
         } else {
-            updateOverlay(message, "Tentativa $phaseAttempts/$MAX_PHASE_ATTEMPTS")
+            updateOverlay(message, "Tentativa $phaseAttempts/$limit · aguardando conexão")
             scheduleAdvance(RETRY_MS)
         }
+    }
+
+    private fun retryLimitForPhase(): Int = when (phase) {
+        Phase.WAIT_DETAIL,
+        Phase.READ_DETAIL,
+        Phase.OPEN_PRODUCT_MENU,
+        Phase.OPEN_ADDITIONAL_DATA,
+        Phase.READ_ADDITIONAL_DATA,
+        Phase.WAIT_DETAIL_RETURN -> MAX_SLOW_DETAIL_ATTEMPTS
+        else -> MAX_PHASE_ATTEMPTS
     }
 
     private fun moveTo(next: Phase, delay: Long = 100L) {
@@ -1097,63 +1200,6 @@ class IonCaptureService : AccessibilityService() {
         val saved = if (capturedItems.isNotEmpty()) " · ✓ salvo" else ""
         val skipped = if (skippedConjunto > 0) " · $skippedConjunto fora/indisp." else ""
         return "$terms · ${visitedInCondition.size} neste prazo · ${capturedItems.size} produtos$skipped$saved"
-    }
-
-    /**
-     * Trava o aparelho em paisagem para o ION expor o Cód. Emb. completo. A permissão
-     * é especial do Android; na primeira execução abrimos a tela oficial para o usuário.
-     */
-    private fun forceLandscape(): Boolean {
-        if (!Settings.System.canWrite(this)) {
-            overlayStatus?.text = "Autorize 'Modificar configurações' e inicie novamente"
-            Toast.makeText(this, "Autorize a rotação horizontal e volte ao ION", Toast.LENGTH_LONG).show()
-            runCatching {
-                startActivity(
-                    Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName"))
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
-            }
-            return false
-        }
-        if (previousAutoRotation == null) {
-            previousAutoRotation = Settings.System.getInt(
-                contentResolver,
-                Settings.System.ACCELEROMETER_ROTATION,
-                1
-            )
-            previousUserRotation = Settings.System.getInt(
-                contentResolver,
-                Settings.System.USER_ROTATION,
-                Surface.ROTATION_0
-            )
-        }
-        val locked = Settings.System.putInt(
-            contentResolver,
-            Settings.System.ACCELEROMETER_ROTATION,
-            0
-        ) && Settings.System.putInt(
-            contentResolver,
-            Settings.System.USER_ROTATION,
-            Surface.ROTATION_90
-        )
-        if (!locked) {
-            restoreRotation()
-            overlayStatus?.text = "Não consegui colocar a tela na horizontal"
-            return false
-        }
-        return true
-    }
-
-    /** Devolve exatamente a configuração de rotação que existia antes da captura. */
-    private fun restoreRotation() {
-        val auto = previousAutoRotation ?: return
-        val rotation = previousUserRotation ?: Surface.ROTATION_0
-        if (Settings.System.canWrite(this)) {
-            Settings.System.putInt(contentResolver, Settings.System.USER_ROTATION, rotation)
-            Settings.System.putInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, auto)
-        }
-        previousAutoRotation = null
-        previousUserRotation = null
     }
 
     /**
@@ -1294,6 +1340,91 @@ class IonCaptureService : AccessibilityService() {
         }
     }
 
+    /** Encontra o botão de três pontos pelo rótulo de acessibilidade ou ID do toolbar. */
+    private fun clickOverflowMenu(root: AccessibilityNodeInfo): Boolean {
+        fun visit(node: AccessibilityNodeInfo, depth: Int): Boolean {
+            if (depth > 40) return false
+            val description = normalize(node.contentDescription?.toString().orEmpty())
+            val text = normalize(node.text?.toString().orEmpty())
+            val id = node.viewIdResourceName.orEmpty().substringAfterLast('/')
+            val normalizedId = id.lowercase()
+            val isOverflow = description.contains("MAIS OPC") ||
+                description.contains("MORE OPTION") ||
+                text == "MAIS OPCOES" || text == "MORE OPTIONS" || text == "⋮" ||
+                normalizedId.contains("overflow") || normalizedId.contains("menu_more") ||
+                normalizedId.contains("mais_op")
+            if (isOverflow) {
+                val clickable = clickableCopy(node, maxParents = 2)
+                if (clickable != null) {
+                    return try {
+                        clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    } finally {
+                        clickable.recycle()
+                    }
+                }
+            }
+            for (index in 0 until node.childCount) {
+                val child = node.getChild(index) ?: continue
+                try {
+                    if (visit(child, depth + 1)) return true
+                } finally {
+                    child.recycle()
+                }
+            }
+            return false
+        }
+        if (visit(root, 0)) return true
+
+        // Algumas versões do ION desenham o ícone sem descrição/ID útil. Procura
+        // somente no extremo direito da toolbar, excluindo o botão de informação.
+        val screenWidth = resources.displayMetrics.widthPixels
+        val topLimit = statusBarHeight() + dp(96)
+        val candidates = mutableListOf<AccessibilityNodeInfo>()
+        fun collect(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 40) return
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            if (node.isClickable && node.isEnabled && !bounds.isEmpty &&
+                bounds.centerX() >= screenWidth * 85 / 100 &&
+                bounds.centerY() <= topLimit &&
+                bounds.width() <= dp(96) && bounds.height() <= dp(96)
+            ) {
+                candidates += AccessibilityNodeInfo.obtain(node)
+            }
+            for (index in 0 until node.childCount) {
+                val child = node.getChild(index) ?: continue
+                try { collect(child, depth + 1) } finally { child.recycle() }
+            }
+        }
+        collect(root, 0)
+        val rightmost = candidates.maxByOrNull { node ->
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            bounds.centerX()
+        }
+        val clicked = rightmost?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+        candidates.forEach { it.recycle() }
+        if (clicked) return true
+
+        // Último recurso, restrito à fase de detalhe reconhecida: toque no centro do
+        // botão de overflow padrão (canto superior direito), nunca no check verde.
+        val x = (screenWidth - dp(28)).toFloat()
+        val y = (statusBarHeight() + dp(28)).toFloat()
+        val path = Path().apply { moveTo(x, y) }
+        return dispatchGesture(
+            GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0L, 80L))
+                .build(),
+            null,
+            null
+        )
+    }
+
+    private fun statusBarHeight(): Int {
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else dp(24)
+    }
+
     private fun clickProductRow(root: AccessibilityNodeInfo, product: IonProductReader.ListProduct): Boolean {
         val codeNodes = listOf("textViewCodigoProduto", "textViewRowCustom1")
             .flatMap { id ->
@@ -1342,6 +1473,7 @@ class IonCaptureService : AccessibilityService() {
 
     private enum class Phase {
         IDLE, OPEN_PLAN, CHOOSE_PLAN, OPEN_TABLE, RESET_LIST, SCAN_LIST, WAIT_DETAIL, READ_DETAIL,
+        OPEN_PRODUCT_MENU, OPEN_ADDITIONAL_DATA, READ_ADDITIONAL_DATA, WAIT_DETAIL_RETURN,
         WAIT_LIST_RETURN, RETURN_HEADER
     }
 
@@ -1353,14 +1485,18 @@ class IonCaptureService : AccessibilityService() {
         private val ALL_CONDITIONS = AppPreferences.CAPTURE_DAYS
         private const val EVENT_SETTLE_MS = 220L
         private const val ACTION_SETTLE_MS = 900L
-        private const val PRODUCT_OPEN_MS = 700L
-        private const val DETAIL_SETTLE_MS = 350L
-        private const val PRODUCT_RETURN_MS = 650L
+        private const val PRODUCT_OPEN_MS = 1_200L
+        private const val DETAIL_SETTLE_MS = 700L
+        private const val MENU_SETTLE_MS = 900L
+        private const val ADDITIONAL_DATA_OPEN_MS = 1_500L
+        private const val ADDITIONAL_DATA_SETTLE_MS = 700L
+        private const val PRODUCT_RETURN_MS = 900L
         private const val SCROLL_SETTLE_MS = 900L
         private const val SCROLL_LOAD_POLL_MS = 600L
         private const val LIST_STABILITY_MS = 350L
-        private const val RETRY_MS = 650L
+        private const val RETRY_MS = 900L
         private const val MAX_PHASE_ATTEMPTS = 18
+        private const val MAX_SLOW_DETAIL_ATTEMPTS = 75
         private const val MAX_PAGES_PER_CONDITION = 2_000
         private const val MAX_SCROLL_LOAD_CHECKS = 8
         private const val REQUIRED_STABLE_PAGES = 3

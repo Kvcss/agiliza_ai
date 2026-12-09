@@ -123,8 +123,9 @@ class QuoteItemTest {
         assertTrue(base(salesUnit = "UN").isEligibleForBase())
         assertTrue(base(salesUnit = "CX", packaging = "CX-12").isEligibleForBase())
         assertTrue(base(salesUnit = "PC").isEligibleForBase())
-        // Estoque insuficiente continua sendo motivo de recusa.
-        assertFalse(base(salesUnit = "UN", stock = "2").isEligibleForBase())
+        // Estoque é informativo; a abertura normal do produto confirma disponibilidade.
+        assertTrue(base(salesUnit = "UN", stock = "2").isEligibleForBase())
+        assertTrue(base(salesUnit = "CX", stock = "").isEligibleForBase())
     }
 
     @Test

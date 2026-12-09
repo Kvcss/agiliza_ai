@@ -24,8 +24,7 @@ class PortalMatcherTest {
     }
 
     @Test
-    fun completesATruncatedIonBarcodeWhenTheNameConfirmsIt() {
-        // A lista do ION cortou o EAN em "006192058019"; o portal traz o código inteiro.
+    fun refusesTruncatedLegacyCodeEvenWhenNameMatches() {
         val index = PortalMatcher.buildIndex(
             listOf(item("116068", "006192058019", "*EXPOSITOR HAVAIANAS 10 GANCHOS(120 PARES)", "364.17")),
             7
@@ -35,43 +34,39 @@ class PortalMatcherTest {
             listOf(PortalMatcher.Row(0, "999999", "0061920580192", "EXPOSITOR HAVAIANAS 10 GANCHOS"))
         )
 
-        assertEquals(1, report.matched)
-        assertEquals("364.17", report.resolutions.single().price)
-        assertEquals(PortalMatcher.Signal.BARCODE_PREFIX, report.resolutions.single().signal)
+        assertEquals(0, report.matched)
+        assertEquals(listOf(0), report.unmatched)
     }
 
     @Test
-    fun matchesPortalPackagingCodeAfterRemovingOuterDigits() {
+    fun matchesCompletePackagingCodeWithoutRemovingDigits() {
         val index = PortalMatcher.buildIndex(
-            listOf(item("123", "34444443", "PRODUTO EM CAIXA", "27.50")),
+            listOf(item("123", "7506339394535", "PRODUTO EM CAIXA", "27.50")),
             7
         )
         val report = PortalMatcher.resolve(
             index,
-            listOf(PortalMatcher.Row(0, "", "4444443", "PRODUTO EM CAIXA"))
+            listOf(PortalMatcher.Row(0, "", "7506339394535", "PRODUTO EM CAIXA"))
         )
 
         assertEquals(1, report.matched)
         assertEquals("27.50", report.resolutions.single().price)
-        assertEquals(PortalMatcher.Signal.PACKAGING_CODE, report.resolutions.single().signal)
+        assertEquals(PortalMatcher.Signal.BARCODE, report.resolutions.single().signal)
     }
 
     @Test
-    fun blocksDuplicatedPackagingCodesWithDifferentPrices() {
+    fun doesNotMatchPackagingCodeAfterRemovingDigits() {
         val index = PortalMatcher.buildIndex(
-            listOf(
-                item("1", "34444443", "PRODUTO A", "10.00"),
-                item("2", "24444449", "PRODUTO B", "20.00")
-            ),
+            listOf(item("1", "34444443", "PRODUTO A", "10.00")),
             7
         )
         val report = PortalMatcher.resolve(
             index,
-            listOf(PortalMatcher.Row(0, "", "4444443", "PRODUTO"))
+            listOf(PortalMatcher.Row(0, "999", "4444443", "OUTRO PRODUTO"))
         )
 
         assertEquals(0, report.matched)
-        assertEquals(listOf(0), report.conflicting)
+        assertEquals(listOf(0), report.unmatched)
     }
 
     @Test
@@ -90,7 +85,7 @@ class PortalMatcherTest {
     }
 
     @Test
-    fun leavesTheRowBlankWhenTwoTruncatedCodesSharePrefixAndPrices() {
+    fun leavesTheRowBlankWhenOnlyTruncatedCodesShareThePrefix() {
         val index = PortalMatcher.buildIndex(
             listOf(
                 item("116068", "006192058019", "*EXPOSITOR HAVAIANAS 10 GANCHOS", "364.17"),
@@ -104,7 +99,7 @@ class PortalMatcherTest {
         )
 
         assertEquals(0, report.matched)
-        assertEquals(listOf(0), report.ambiguous)
+        assertEquals(listOf(0), report.unmatched)
     }
 
     @Test
@@ -169,7 +164,7 @@ class PortalMatcherTest {
 
         assertEquals(0, report.matched)
         assertEquals(listOf(0), report.conflicting)
-        assertTrue(index.conflictingKeys.contains("ean:7897147500264"))
+        assertTrue(index.conflictingKeys.contains("emb:7897147500264"))
     }
 
     @Test

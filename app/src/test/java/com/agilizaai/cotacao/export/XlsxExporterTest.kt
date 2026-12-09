@@ -186,7 +186,7 @@ class XlsxExporterTest {
     }
 
     @Test
-    fun exportsClearStockColumnAndRejectsLowOrUnknownStock() {
+    fun exportsClearStockColumnWithoutDiscardingLowOrUnknownStock() {
         val output = ByteArrayOutputStream()
         fun item(id: String, stock: String) = QuoteItem(
             id = id,
@@ -240,10 +240,10 @@ class XlsxExporterTest {
         assertFalse(table.contains("<v>166.800</v>"))
         assertTrue(table.contains("Produto estoque-tres"))
         assertTrue(table.contains("Produto estoque-alto"))
-        assertFalse(table.contains("Produto estoque-baixo"))
-        assertFalse(table.contains("Produto estoque-ausente"))
-        assertFalse(table.contains("Produto estoque-ilegivel"))
-        assertTrue(metadata.contains("maior ou igual a 3"))
-        assertTrue(metadata.contains("ausente/ilegível"))
+        assertTrue(table.contains("Produto estoque-baixo"))
+        assertTrue(table.contains("Produto estoque-ausente"))
+        assertTrue(table.contains("Produto estoque-ilegivel"))
+        assertTrue(metadata.contains("Estoque é informativo"))
+        assertTrue(metadata.contains("não exclui"))
     }
 }

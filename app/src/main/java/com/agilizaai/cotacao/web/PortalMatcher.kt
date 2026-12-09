@@ -5,11 +5,9 @@ import com.agilizaai.cotacao.data.QuoteItem
 /**
  * Liga uma linha do portal a um produto da base capturada no ION.
  *
- * O código de barras é o sinal mais forte, mas a lista do ION corta EANs longos
- * ("006192058019…"), então um prefixo sozinho não é confiável: dois expositores da
- * mesma marca podem começar igual. Por isso o casamento é feito em camadas e um
- * prefixo só é aceito quando é único **e** o nome do produto confirma. Qualquer
- * dúvida deixa o campo em branco em vez de gravar preço no produto errado.
+ * Quando o site informa Código Embalagem, o casamento exige igualdade completa.
+ * Nenhum dígito é removido e nenhum prefixo é aceito. Código do produto e nome são
+ * alternativas conservadoras apenas para linhas nas quais o site não traz o código.
  */
 object PortalMatcher {
 
@@ -22,7 +20,7 @@ object PortalMatcher {
     )
 
     /** Sinal que resolveu a linha, exibido no relatório final. */
-    enum class Signal { BARCODE, PACKAGING_CODE, BARCODE_PREFIX, CODE, NAME }
+    enum class Signal { BARCODE, CODE, NAME }
 
     data class Resolution(val rowIndex: Int, val price: String, val signal: Signal)
 
@@ -41,10 +39,8 @@ object PortalMatcher {
 
     class Index internal constructor(
         internal val byBarcode: Map<String, Entry>,
-        internal val byPackagingCode: Map<String, Entry>,
         internal val byCode: Map<String, Entry>,
         internal val byName: Map<String, Entry>,
-        internal val prefixes: List<Entry>,
         val conflictingKeys: Set<String>,
         val usableItems: Int
     ) {
@@ -67,13 +63,8 @@ object PortalMatcher {
         }
 
         val conflicts = linkedSetOf<String>()
-        val byBarcode = uniqueBy(usable, conflicts, "ean") { (entry, _) ->
-            entry.barcode.takeIf { it.length in FULL_EAN_LENGTHS }
-        }
-        // Regra do portal: no código capturado pelo app saem o primeiro e o último
-        // dígito. O código exibido pelo site é normalizado separadamente no resolve.
-        val byPackagingCode = uniqueBy(usable, conflicts, "emb") { (entry, _) ->
-            capturedPackagingCode(entry.barcode)
+        val byBarcode = uniqueBy(usable, conflicts, "emb") { (entry, _) ->
+            entry.barcode.takeIf { it.length in FULL_CODE_LENGTHS }
         }
         val byCode = uniqueBy(usable, conflicts, "cod") { (_, item) ->
             normalizeCode(item.productCode).takeIf { it.isNotBlank() }
@@ -81,18 +72,10 @@ object PortalMatcher {
         val byName = uniqueBy(usable, conflicts, "nome") { (entry, _) ->
             entry.name.takeIf { it.length >= MIN_NAME_LENGTH }
         }
-        // Prefixos vêm dos EANs curtos demais para serem completos: são exatamente
-        // os que o ION truncou na lista.
-        val prefixes = usable
-            .map { it.first }
-            .filter { it.barcode.length in PREFIX_LENGTHS }
-
         return Index(
             byBarcode = byBarcode,
-            byPackagingCode = byPackagingCode,
             byCode = byCode,
             byName = byName,
-            prefixes = prefixes,
             conflictingKeys = conflicts,
             usableItems = usable.size
         )
@@ -106,11 +89,10 @@ object PortalMatcher {
 
         rows.forEach { row ->
             val rowBarcode = row.barcode.filter(Char::isDigit)
-            val rowPackagingCode = portalPackagingCode(rowBarcode)
             val rowCode = normalizeCode(row.code)
             val rowName = normalizeName(row.description)
 
-            if (rowBarcode.isNotEmpty() && index.conflictingKeys.contains("ean:$rowBarcode")) {
+            if (rowBarcode.isNotEmpty() && index.conflictingKeys.contains("emb:$rowBarcode")) {
                 conflicting += row.index
                 return@forEach
             }
@@ -120,36 +102,10 @@ object PortalMatcher {
                 return@forEach
             }
 
-            if (rowPackagingCode != null && index.conflictingKeys.contains("emb:$rowPackagingCode")) {
-                conflicting += row.index
+            // Código Embalagem presente, mas diferente: não tenta nome nem outro código.
+            if (rowBarcode.isNotEmpty()) {
+                unmatched += row.index
                 return@forEach
-            }
-
-            index.byPackagingCode[rowPackagingCode]?.let {
-                resolutions += Resolution(row.index, it.price, Signal.PACKAGING_CODE)
-                return@forEach
-            }
-
-            if (rowBarcode.length in FULL_EAN_LENGTHS) {
-                val candidates = index.prefixes.filter { rowBarcode.startsWith(it.barcode) }
-                when {
-                    candidates.size == 1 && namesAgree(candidates.single().name, rowName) -> {
-                        resolutions += Resolution(row.index, candidates.single().price, Signal.BARCODE_PREFIX)
-                        return@forEach
-                    }
-                    candidates.size > 1 -> {
-                        // Vários produtos começam com o mesmo prefixo: o nome tem de
-                        // desempatar sozinho, senão a linha fica em branco.
-                        val confirmed = candidates.filter { namesAgree(it.name, rowName) }
-                        val prices = confirmed.map { it.price }.distinct()
-                        if (confirmed.size == 1 || prices.size == 1 && confirmed.isNotEmpty()) {
-                            resolutions += Resolution(row.index, confirmed.first().price, Signal.BARCODE_PREFIX)
-                        } else {
-                            ambiguous += row.index
-                        }
-                        return@forEach
-                    }
-                }
             }
 
             index.byCode[rowCode]?.takeIf { rowCode.isNotBlank() }?.let {
@@ -221,22 +177,6 @@ object PortalMatcher {
     internal fun normalizeCode(value: String): String =
         value.filter(Char::isDigit).trimStart('0')
 
-    /** No código capturado pelo app, remove exatamente o primeiro e o último dígito. */
-    internal fun capturedPackagingCode(value: String): String? {
-        val digits = value.filter(Char::isDigit)
-        return digits.takeIf { it.length >= 3 }
-            ?.substring(1, digits.lastIndex)
-            ?.takeIf { it.isNotBlank() }
-    }
-
-    /** No Cód. Emb. lido do site, remove exatamente o último dígito. */
-    internal fun portalPackagingCode(value: String): String? {
-        val digits = value.filter(Char::isDigit)
-        return digits.takeIf { it.length >= 2 }
-            ?.dropLast(1)
-            ?.takeIf { it.isNotBlank() }
-    }
-
     internal fun normalizeName(value: String): String = java.text.Normalizer
         .normalize(value.uppercase(), java.text.Normalizer.Form.NFD)
         .replace(Regex("\\p{M}+"), "")
@@ -244,8 +184,7 @@ object PortalMatcher {
         .trim()
         .replace(Regex("\\s+"), " ")
 
-    private val FULL_EAN_LENGTHS = 12..14
-    private val PREFIX_LENGTHS = 8..13
+    private val FULL_CODE_LENGTHS = 6..14
     private const val MIN_NAME_LENGTH = 10
     private const val MIN_TOKEN_OVERLAP = 0.62
 }
